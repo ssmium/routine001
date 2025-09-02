@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Habit Tracker — Single‑file React (v3.1)</title>
+  <!-- Tailwind CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- React 18 UMD -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <!-- Babel Standalone for inline JSX -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- Recharts UMD -->
+  <script src="https://unpkg.com/recharts/umd/Recharts.min.js"></script>
+  <!-- Framer Motion UMD (optional; graceful fallback below) -->
+  <script src="https://unpkg.com/framer-motion/dist/framer-motion.umd.js"></script>
+  <style>
+    /* Optional: smooth font rendering */
+    body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+    @media (max-width:640px){ .field-grid{ grid-template-columns: 1fr !important; } }
+    input, textarea { -webkit-appearance: none; appearance: none; }
+    .emoji-box{ line-height:1; }
+  </style>
+</head>
+<body class="bg-[#F5F7FA] text-[#111]">
+  <div id="root"></div>
+
+  <script type="text/babel" data-presets="react">
+    // ===== React hooks
+    const { useState, useEffect, useMemo } = React;
+    // ===== Recharts (UMD)
+    const { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } = window.Recharts || {};
+    // ===== Framer Motion (UMD) with fallback
+    const motionLib = (window.framerMotion && window.framerMotion.motion) ? window.framerMotion.motion : null;
+    const motion = motionLib || { div: (props) => <div {...props}>{props.children}</div> };
+
+    // ===================== Utils (TZ safe) =====================
+    const STORAGE_KEY = "hypo-habit-sim-v3"; // bump to avoid old states
+    const uid = () => Math.random().toString(36).slice(2, 9);
+    const pad2 = (n) => String(n).padStart(2, "0");
+    const parseISO = (iso) => {
+      const [y, m, d] = iso.split("-").map(Number);
+      return new Date(y, (m || 1) - 1, d || 1);
+    };
+    const toISODate = (date) => `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+    const todayISO = () => toISODate(new Date());
+    const addDays = (iso, n) => { const d = parseISO(iso); d.setDate(d.getDate() + n); return toISODate(d); };
+    const startOfWeek = (iso) => { const d = parseISO(iso); const day = d.getDay(); const diff = day === 0 ? -6 : 1 - day; d.setDate(d.getDate() + diff); return toISODate(d); };
+    const rangeDays = (startISO, len = 7) => Array.from({ length: len }, (_, i) => addDays(startISO, i));
+    const WEEK_LABELS = ["월", "화", "수", "목", "금", "토", "일"];
+    const isoToWeekIdx = (iso) => { const d = parseISO(iso); return [1,2,3,4,5,6,0][d.getDay()]; };
+
+    // ===== Base64 helpers (Unicode safe)
+    const toBase64 = (str) => { try { return btoa(unescape(encodeURIComponent(str))); } catch { return ""; } };
+    const fromBase64 = (b64) => { try { return decodeURIComponent(escape(atob(b64))); } catch { return ""; } };
+
+    // ===== Emoji: use native glyph to avoid CDN hiccups
+    function EmojiBox({ glyph, size = 24 }) {
+      return (
+        <span className="emoji-box inline-flex items-center justify-center shrink-0" style={{ width: size, height: size }} aria-hidden>
+          <span style={{ fontSize: Math.round(size * 0.8), lineHeight: 1 }}>{glyph || "✔"}</span>
+        </span>
+      );
+    }
+
+    // ===== Time input helpers (pure; also used in tests)
+    function formatHHMM(raw) {
+      const s = Array.from(raw).filter((ch) => (ch >= "0" && ch <= "9") || ch === ":").join("").split(":").join("");
+      const d = s.slice(0, 4);
+      if (d.length <= 2) return d; // typing HH
+      return d.slice(0, 2) + ":" + d.slice(2); // HH:MM
+    }
+    function clampHHMM(hh = "00", mm = "00") {
+      let H = Math.max(0, Math.min(23, Number(hh)));
+      let M = Math.max(0, Math.min(59, Number(mm)));
+      return `${pad2(H)}:${pad2(M)}`;
+    }
+
+    // ===================== Default Data =====================
+    function defaultState() {
+      const baseHabits = [
+        { id: uid(), name: "기상", time: "06:30", icon: "⏰", category: "아침", color: "#0ea5e9", days: [0,1,2,3,4,5,6], target: 1 },
+        { id: uid(), name: "성경 필사", time: "06:40", icon: "📖", category: "아침", color: "#22c55e", days: [0,1,2,3,4,5,6], target: 1 },
+        { id: uid(), name: "스킨케어", time: "07:10", icon: "🧴", category: "케어", color: "#f97316", days: [0,1,2,3,4,5,6], target: 2 },
+        { id: uid(), name: "물 2잔", time: "09:00", icon: "💧", category: "건강", color: "#3b82f6", days: [0,1,2,3,4,5,6], target: 2 },
+        { id: uid(), name: "시루/모카 급여", time: "08:00", icon: "🐾", category: "케어", color: "#a855f7", days: [0,1,2,3,4,5,6], target: 2 },
+        { id: uid(), name: "저녁 스트레칭", time: "21:30", icon: "🤸‍♀️", category: "운동", color: "#ef4444", days: [0,1,2,3,4,5,6], target: 1 },
+        { id: uid(), name: "일기 3줄", time: "22:00", icon: "📝", category: "저녁", color: "#14b8a6", days: [0,1,2,3,4,5,6], target: 1 },
+      ];
+      return { habits: baseHabits, logs: {} };
+    }
+
+    // ===================== Test Helpers =====================
+    function assertEqual(name, actual, expected) { const pass = JSON.stringify(actual) === JSON.stringify(expected); return { name, pass, actual, expected }; }
+    function assert(name, condition, detail = "") { return { name, pass: !!condition, detail }; }
+    function runTests() {
+      const R = [];
+      const d1 = "2025-08-26"; // Tue
+      R.push(assertEqual("addDays -1", addDays(d1, -1), "2025-08-25"));
+      R.push(assertEqual("startOfWeek Mon", startOfWeek(d1), "2025-08-25"));
+      R.push(assertEqual("isoToWeekIdx Mon", isoToWeekIdx("2025-08-25"), 0));
+      const sample = "안녕 😺"; R.push(assertEqual("b64 roundtrip", fromBase64(toBase64(sample)), sample));
+      // Streak test (3 days)
+      const h = { id: "h1", days: [0,1,2,3,4,5,6], target: 1 };
+      const tdy = todayISO(); const L = {}; L[tdy] = { h1: 1 }; L[addDays(tdy,-1)] = { h1: 1 }; L[addDays(tdy,-2)] = { h1: 1 }; L[addDays(tdy,-3)] = { h1: 0 };
+      R.push(assertEqual("calcStreak 3days", calcStreak(h, L), 3));
+      // Time helpers
+      R.push(assertEqual("formatHHMM 0630 -> 06:30", formatHHMM("0630"), "06:30"));
+      R.push(assertEqual("clampHHMM 29:99 -> 23:59", clampHHMM("29","99"), "23:59"));
+      // NEW: clamp leading zeros
+      R.push(assertEqual("clampHHMM 7:5 -> 07:05", clampHHMM("7","5"), "07:05"));
+      // NEW: streak ignores non-scheduled days (habit only Mon)
+      const monOnly = { id: "m1", days: [0], target: 1 };
+      const base = {}; base["2025-08-25"] = { m1: 1 }; // Mon
+      R.push(assertEqual("streak ignore other days", calcStreak(monOnly, base) >= 1, true));
+      return R;
+    }
+
+    // ===================== App =====================
+    function App() {
+      const [tab, setTab] = useState("today");
+      const [date, setDate] = useState(todayISO());
+      const [tests, setTests] = useState([]);
+      const [state, setState] = useState(() => {
+        try {
+          const hash = (typeof location !== "undefined" && location.hash) || "";
+          if (hash.startsWith("#data=")) {
+            const json = fromBase64(hash.slice(6));
+            const obj = JSON.parse(json);
+            if (typeof history !== "undefined") history.replaceState(null, "", location.pathname + location.search);
+            return obj;
+          }
+        } catch {}
+        try { const raw = localStorage.getItem(STORAGE_KEY); if (raw) return JSON.parse(raw); } catch {}
+        return defaultState();
+      });
+
+      useEffect(() => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch {} }, [state]);
+      useEffect(() => { setTests(runTests()); }, []);
+
+      // Derived
+      const weekStart = startOfWeek(date); const weekDays = rangeDays(weekStart, 7);
+      const habitsForDay = (iso) => state.habits.filter(h => h.days.includes(isoToWeekIdx(iso)));
+      const dayLogs = state.logs[date] || {};
+
+      // Actions
+      const toggleCheck = (iso, habitId) => {
+        setState((st) => {
+          const logs = { ...st.logs };
+          const day = logs[iso] ? { ...logs[iso] } : {};
+          const cur = day[habitId] || 0;
+          const target = st.habits.find(h => h.id === habitId)?.target || 1;
+          const next = cur >= target ? 0 : cur + 1; // 0→target 반복
+          day[habitId] = next; logs[iso] = day; return { ...st, logs };
+        });
+      };
+      const addHabit = (payload) => setState((st) => ({ ...st, habits: [{ id: uid(), ...payload }, ...st.habits] }));
+      const deleteHabit = (id) => setState((st) => ({ ...st, habits: st.habits.filter(h => h.id !== id) }));
+      const updateHabit = (id, patch) => setState((st) => ({ ...st, habits: st.habits.map(h => h.id === id ? { ...h, ...patch } : h) }));
+      const resetAll = () => { if (confirm("모든 데이터를 초기화할까요?")) setState(defaultState()); };
+
+      return (
+        <div className="min-h-screen bg-[#F5F7FA] text-[#111]">
+          <header className="sticky top-0 z-20 backdrop-blur bg-white/70 border-b border-[#E6EDF5]">
+            <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-2xl bg-[#003366] grid place-content-center text-white font-bold shadow-sm">H</div>
+                <div>
+                  <h1 className="text-lg font-semibold">Habit Tracker – 시뮬레이터</h1>
+                  <p className="text-xs text-[#555]">주간/일간 체크 · 스트릭 · 로컬 저장</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button onClick={resetAll} className="px-3 py-1 text-sm rounded-xl border bg-white hover:bg-red-50">초기화</button>
+              </div>
+            </div>
+            <nav className="max-w-5xl mx-auto px-2 pb-2">
+              <TabBar tab={tab} setTab={setTab} />
+            </nav>
+          </header>
+
+          <main className="max-w-5xl mx-auto p-4">
+            {tab === "today" && (
+              <TodayTab date={date} setDate={setDate} habits={habitsForDay(date)} dayLogs={dayLogs} toggle={toggleCheck} />
+            )}
+            {tab === "habits" && (
+              <HabitsTab habits={state.habits} addHabit={addHabit} deleteHabit={deleteHabit} updateHabit={updateHabit} />
+            )}
+            {tab === "stats" && (
+              <StatsTab habits={state.habits} logs={state.logs} weekDays={rangeDays(weekStart,7)} />
+            )}
+            {tab === "settings" && (
+              <SettingsTab state={state} setState={setState} tests={tests} rerunTests={() => setTests(runTests())} />
+            )}
+          </main>
+
+          <footer className="py-6 text-center text-xs text-[#666]">© Hypokeimenon · Habit App Simulation · Tailwind UI & LocalStorage</footer>
+        </div>
+      );
+    }
+
+    // ===================== Tabs & Views =====================
+    function TabBar({ tab, setTab }) {
+      const tabs = [
+        { id: "today", label: "오늘" },
+        { id: "habits", label: "습관" },
+        { id: "stats", label: "통계" },
+        { id: "settings", label: "설정" },
+      ];
+      return (
+        <div className="flex gap-2">
+          {tabs.map((t) => (
+            <button key={t.id} onClick={() => setTab(t.id)} className={`px-3 py-2 rounded-2xl text-sm border ${tab === t.id ? "bg-[#003366] text-white" : "bg-white hover:bg-[#F5F7FA]"}`}>{t.label}</button>
+          ))}
+        </div>
+      );
+    }
+
+    function TodayTab({ date, setDate, habits, dayLogs, toggle }) {
+      const weekStartLocal = startOfWeek(date); const weekDays = rangeDays(weekStartLocal, 7);
+      const completion = useMemo(() => {
+        const total = habits.reduce((acc,h)=>acc+(h.target||1),0);
+        const done = habits.reduce((acc,h)=>acc+Math.min(dayLogs[h.id]||0, h.target||1),0);
+        return { total, done, rate: total? Math.round((done/total)*100) : 0 };
+      }, [habits, dayLogs]);
+      return (
+        <div className="grid md:grid-cols-3 gap-4">
+          <div className="md:col-span-2 bg-white rounded-2xl p-4 shadow-sm border">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-semibold">오늘의 체크</h2>
+              <DateNav date={date} setDate={setDate} />
+            </div>
+            <div className="grid gap-2">
+              {habits.length===0 && <p className="text-sm text-[#666]">오늘 계획된 습관이 없습니다. 습관 탭에서 추가해보세요.</p>}
+              {habits.map((h)=> (
+                <motion.div key={h.id} initial={{opacity:0,y:6}} animate={{opacity:1,y:0}} className="p-3 border rounded-xl flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <EmojiBox glyph={h.icon || '✔'} size={24} />
+                    <div>
+                      <div className="font-medium" style={{color:h.color}}>{h.name} <span className="text-xs text-[#666]">· {h.time||"--:--"}</span></div>
+                      <div className="text-xs text-[#666]">카테고리: {h.category||"기타"} · 목표 {h.target||1}회</div>
+                    </div>
+                  </div>
+                  <Stepper value={dayLogs[h.id]||0} target={h.target||1} doToggle={() => toggle(date, h.id)} />
+                </motion.div>
+              ))}
+            </div>
+          </div>
+          <div className="bg-white rounded-2xl p-4 shadow-sm border">
+            <h3 className="font-semibold mb-2">이번 주 캘린더</h3>
+            <div className="grid grid-cols-7 gap-1 text-center text-xs mb-2">{WEEK_LABELS.map((w)=>(<div key={w} className="text-[#666]">{w}</div>))}</div>
+            <div className="grid grid-cols-7 gap-1">
+              {weekDays.map((d)=>(
+                <div key={d} className={`rounded-xl p-2 border ${d===date?"bg-[#F0F6FF] border-[#C7DCFF]":"bg-white"}`}>
+                  <div className="text-xs mb-2">{d.slice(5)}</div>
+                  <DayMini habits={habits} logs={d===date?dayLogs:{}} targetById={(id)=>habits.find(h=>h.id===id)?.target||1} />
+                </div>
+              ))}
+            </div>
+            <div className="mt-4 text-sm">오늘 달성률: <b>{completion.rate}%</b> ({completion.done}/{completion.total})</div>
+          </div>
+        </div>
+      );
+    }
+
+    function HabitsTab({ habits, addHabit, deleteHabit, updateHabit }) {
+      const [form, setForm] = useState({ name: "", time: "06:00", icon: "✨", category: "일반", color: "#003366", days: [0,1,2,3,4,5,6], target: 1 });
+      const [editId, setEditId] = useState(null);
+      const submit = (e) => {
+        e.preventDefault(); if (!form.name) return alert("습관 이름을 입력하세요.");
+        if (editId) { updateHabit(editId, form); setEditId(null); }
+        else { addHabit(form); }
+        setForm({ name: "", time: "06:00", icon: "✨", category: "일반", color: "#003366", days: [0,1,2,3,4,5,6], target: 1 });
+      };
+      const startEdit = (h) => { setForm({ name:h.name, time:h.time||"06:00", icon:h.icon, category:h.category, color:h.color, days:h.days, target:h.target }); setEditId(h.id); };
+      const toggleDay = (idx) => setForm((f)=>({ ...f, days: f.days.includes(idx) ? f.days.filter(d=>d!==idx) : [...f.days, idx] }));
+      return (
+        <div className="grid md:grid-cols-2 gap-4">
+          <div className="bg-white rounded-2xl p-4 shadow-sm border">
+            <h2 className="font-semibold mb-3">습관 추가/수정</h2>
+            <form onSubmit={submit} className="grid gap-3">
+              <DualInput labelL="이름" valueL={form.name} onChangeL={(v)=>setForm({...form,name:v})} labelR="시간" valueR={form.time} onChangeR={(v)=>setForm({...form,time:v})} typeR="time" />
+              <DualInput labelL="카테고리" valueL={form.category} onChangeL={(v)=>setForm({...form,category:v})} labelR="색상" valueR={form.color} onChangeR={(v)=>setForm({...form,color:v})} typeR="color" />
+              <label className="grid gap-1 text-sm"><span className="text-[#555]">실행 요일</span>
+                <div className="flex flex-wrap gap-2">{WEEK_LABELS.map((w,i)=>(
+                  <button type="button" key={w} onClick={()=>toggleDay(i)} className={`px-2 py-1 rounded-lg border ${form.days.includes(i)?"bg-[#003366] text-white":"bg-white"}`}>{w}</button>
+                ))}</div>
+              </label>
+              <label className="grid gap-1 text-sm"><span className="text-[#555]">하루 목표 횟수</span>
+                <input type="number" min={1} max={10} value={form.target} onChange={(e)=>setForm({...form, target:Number(e.target.value)})} className="px-3 py-2 border rounded-xl bg-white" />
+              </label>
+              <div className="flex justify-end gap-2">
+                {editId && <button type="button" onClick={()=>{ setEditId(null); setForm({ name: "", time: "06:00", icon: "✨", category: "일반", color: "#003366", days: [0,1,2,3,4,5,6], target: 1 }); }} className="px-3 py-2 rounded-xl border bg-white">취소</button>}
+                <button className="px-4 py-2 rounded-xl bg-[#003366] text-white">{editId?"수정 저장":"추가"}</button>
+              </div>
+            </form>
+          </div>
+          <div className="bg-white rounded-2xl p-4 shadow-sm border">
+            <h2 className="font-semibold mb-3">습관 목록</h2>
+            <div className="grid gap-2 max-h-[460px] overflow-auto pr-1">
+              {habits.length===0 && <p className="text-sm text-[#666]">등록된 습관이 없습니다.</p>}
+              {habits.map((h)=> (
+                <div key={h.id} className="p-3 border rounded-xl flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3"><EmojiBox glyph={h.icon} size={24} />
+                    <div>
+                      <div className="font-medium" style={{color:h.color}}>{h.name}</div>
+                      <div className="text-xs text-[#666]">시간: {h.time||"--:--"} · 카테고리: {h.category} · 요일: {h.days.map(i=>WEEK_LABELS[i]).join(', ')} · 목표 {h.target}회</div>
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <button onClick={()=>startEdit(h)} className="px-2 py-1 text-sm rounded-lg border bg-white">수정</button>
+                    <button onClick={()=>deleteHabit(h.id)} className="px-2 py-1 text-sm rounded-lg border bg-white hover:bg-red-50">삭제</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function StatsTab({ habits, logs, weekDays }) {
+      const stats = useMemo(() => {
+        const totalByDay = weekDays.map((day) => {
+          const planned = habits.filter(h=>h.days.includes(isoToWeekIdx(day))).reduce((a,h)=>a+(h.target||1),0);
+          const done = Object.entries(logs[day]||{}).reduce((acc,[hid,count])=>{
+            const target = habits.find(h=>h.id===hid)?.target || 1; return acc + Math.min(count, target);
+          },0);
+          return { day, planned, done };
+        });
+        const series = totalByDay.map(({day,planned,done})=>({ name: day.slice(5), planned, done }));
+        const streaks = habits.map((h)=>({ id:h.id, name:h.name, color:h.color, streak: calcStreak(h, logs) })).sort((a,b)=>b.streak-a.streak);
+        const completionRate =( ()=>{ const tp = series.reduce((a,x)=>a+x.planned,0); const td = series.reduce((a,x)=>a+x.done,0); return tp? Math.round((td/tp)*100) : 0; })();
+        return { series, streaks, completionRate };
+      }, [habits, logs, weekDays]);
+
+      return (
+        <div className="grid md:grid-cols-2 gap-4">
+          <div className="bg-white rounded-2xl p-4 shadow-sm border">
+            <h2 className="font-semibold mb-2">주간 달성 현황</h2>
+            <div className="h-64">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={stats.series}>
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis dataKey="name" />
+                  <YAxis allowDecimals={false} />
+                  <Tooltip />
+                  <Bar dataKey="planned" fill="#E5E7EB" />
+                  <Bar dataKey="done" fill="#003366" />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+            <div className="mt-3 text-sm">주간 총 달성률: <b>{stats.completionRate}%</b></div>
+          </div>
+          <div className="bg-white rounded-2xl p-4 shadow-sm border">
+            <h2 className="font-semibold mb-2">스트릭 Top</h2>
+            <div className="grid gap-2 max-h-64 overflow-auto pr-1">
+              {stats.streaks.map((s)=> (
+                <div key={s.id} className="p-3 border rounded-2xl flex items-center justify-between">
+                  <div className="font-medium" style={{color:s.color}}>{s.name}</div>
+                  <div className="text-sm"><b>{s.streak}</b>일 연속</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function SettingsTab({ state, setState, tests, rerunTests }) {
+      const exportJSON = () => {
+        try { const blob = new Blob([JSON.stringify(state)], { type: "application/json" }); const url = URL.createObjectURL(blob); const a=document.createElement("a"); a.href=url; a.download=`habit-data-${todayISO()}.json`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);} catch {}
+      };
+      const importJSON = (file) => {
+        const reader = new FileReader(); reader.onload = (e) => { try { const obj = JSON.parse(e.target.result); setState(obj); alert("불러오기가 완료되었습니다."); } catch { alert("불러오기에 실패했습니다. JSON 파일을 확인해주세요."); } }; reader.readAsText(file);
+      };
+      const copyShareLink = async () => { try { const data = toBase64(JSON.stringify(state)); const link = `${location.origin}${location.pathname}${location.search}#data=${data}`; await navigator.clipboard.writeText(link); alert("현재 상태를 담은 공유 링크를 복사했어요."); } catch { alert("링크 복사에 실패했습니다."); } };
+      const copyJSONToClipboard = async () => { try { await navigator.clipboard.writeText(JSON.stringify(state)); alert("JSON을 클립보드에 복사했습니다. 모바일에서 붙여넣기 복원하세요."); } catch { alert("클립보드 복사에 실패했습니다."); } };
+      const [pasteOpen, setPasteOpen] = useState(false); const [pasteValue, setPasteValue] = useState("");
+      const applyPastedJSON = () => { try { const obj = JSON.parse(pasteValue); setState(obj); alert("붙여넣기 복원이 완료되었습니다."); setPasteOpen(false); setPasteValue(""); } catch { alert("JSON 해석 실패. 내용을 확인하세요."); } };
+      return (
+        <div className="bg-white rounded-2xl p-4 shadow-sm border">
+          <h2 className="font-semibold mb-2">설정 & 동기화(수동)</h2>
+          <ul className="list-disc pl-5 space-y-1 text-sm text-[#444] mb-4">
+            <li>데이터는 기본적으로 <b>로컬스토리지</b>에 저장됩니다. (기기별 분리)</li>
+            <li><b>공유 링크 복사</b>로 다른 기기에서 동일 상태 시작</li>
+            <li><b>JSON 클립보드 복사</b> → 모바일에서 <b>붙여넣기 복원</b></li>
+            <li>파일로 주고받고 싶다면 <b>내보내기/불러오기(JSON)</b> 사용</li>
+          </ul>
+          <div className="flex flex-wrap gap-2 text-sm mb-4">
+            <button onClick={copyShareLink} className="px-3 py-2 rounded-xl border bg-white">공유 링크 복사</button>
+            <button onClick={copyJSONToClipboard} className="px-3 py-2 rounded-xl border bg-white">JSON 클립보드 복사</button>
+            <button onClick={()=>setPasteOpen(v=>!v)} className="px-3 py-2 rounded-xl border bg-white">붙여넣기 복원</button>
+            <button onClick={exportJSON} className="px-3 py-2 rounded-xl border bg-white">데이터 내보내기(JSON)</button>
+            <label className="px-3 py-2 rounded-xl border bg-white cursor-pointer">데이터 불러오기(JSON)
+              <input type="file" accept="application/json" className="hidden" onChange={(e)=>{ const f=e.target.files?.[0]; if (f) importJSON(f); }} />
+            </label>
+            <button onClick={rerunTests} className="px-3 py-2 rounded-xl border bg-white">테스트 다시 실행</button>
+          </div>
+          {pasteOpen && (
+            <div className="mb-4 p-3 border rounded-xl bg-[#F9FAFB]">
+              <div className="text-sm mb-2">아래 칸에 데스크탑에서 복사한 JSON을 붙여넣고 복원하세요.</div>
+              <textarea rows={5} value={pasteValue} onChange={(e)=>setPasteValue(e.target.value)} className="w-full px-3 py-2 border rounded-xl bg-white" placeholder='{"habits":[],"logs":{}}' />
+              <div className="mt-2 flex gap-2">
+                <button onClick={applyPastedJSON} className="px-3 py-2 rounded-xl border bg-white">복원</button>
+                <button onClick={()=>{ setPasteOpen(false); setPasteValue(""); }} className="px-3 py-2 rounded-xl border bg-white">닫기</button>
+              </div>
+            </div>
+          )}
+          <h3 className="font-semibold mb-2">내장 테스트 결과</h3>
+          <div className="grid gap-2">
+            {tests.map((t, i) => (
+              <div key={i} className={`p-2 rounded-lg border ${t.pass ? "bg-[#F0FFF4] border-[#A7F3D0]" : "bg-[#FFF5F5] border-[#FEB2B2]"}`}>
+                <div className="text-sm"><b>{t.pass ? "PASS" : "FAIL"}</b> — {t.name}</div>
+                {t.detail && <div className="text-xs text-[#666]">{String(t.detail)}</div>}
+                {t.actual !== undefined && !t.pass && (
+                  <div className="text-xs text-[#666] mt-1">actual: {JSON.stringify(t.actual)} / expected: {JSON.stringify(t.expected)}</div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    // ===================== Bits =====================
+    function DateNav({ date, setDate }) { const go = (n)=>setDate(addDays(date,n));
+      return (
+        <div className="flex items-center gap-2 text-sm">
+          <button onClick={()=>go(-1)} className="px-2 py-1 rounded-lg border bg-white">◀</button>
+          <div className="px-3 py-1 rounded-lg border bg-white">{date}</div>
+          <button onClick={()=>go(1)} className="px-2 py-1 rounded-lg border bg-white">▶</button>
+          <button onClick={()=>setDate(todayISO())} className="ml-2 px-2 py-1 rounded-lg border bg-white">오늘</button>
+        </div>
+      );
+    }
+    function DayMini({ habits, logs, targetById }) {
+      return (
+        <div className="grid grid-cols-3 gap-1">
+          {habits.slice(0,6).map((h)=>{ const count = logs[h.id]||0; const t = targetById(h.id); const pct = Math.min(1, t ? count/t : 0);
+            return <div key={h.id} className="h-4 rounded-full" style={{ background: `linear-gradient(90deg, ${h.color} ${pct*100}%, #E5E7EB ${pct*100}%)` }} title={`${h.name}: ${count}/${t||1}`} />; })}
+        </div>
+      );
+    }
+    function Stepper({ value, target, doToggle }) {
+      return (
+        <button onClick={doToggle} className={`min-w-[68px] text-center px-3 py-2 rounded-xl border ${value>=target?"bg-[#003366] text-white":"bg-white"}`}>{value}/{target}</button>
+      );
+    }
+    function DualInput({ labelL, valueL, onChangeL, labelR, valueR, onChangeR, typeR }) { const isTime = typeR === 'time';
+      return (
+        <div className="grid field-grid grid-cols-2 gap-3">
+          <label className="grid gap-1 text-sm"><span className="text-[#555]">{labelL}</span>
+            <input value={valueL} onChange={(e)=>onChangeL(e.target.value)} className="px-3 py-2 h-10 text-sm border rounded-xl bg-white" /></label>
+          <label className="grid gap-1 text-sm"><span className="text-[#555]">{labelR}</span>
+            {isTime ? <TimeInput value={valueR} onChange={onChangeR} /> : <input value={valueR} type={typeR||"text"} onChange={(e)=>onChangeR(e.target.value)} className="px-3 py-2 h-10 text-sm border rounded-xl bg-white" />}
+          </label>
+        </div>
+      );
+    }
+    function TimeInput({ value, onChange }) {
+      const onInput = (e) => onChange(formatHHMM(e.target.value));
+      const onBlur = () => { const v=(value||'').padEnd(5,'0'); const [hh='00',mm='00']=v.split(':'); onChange(clampHHMM(hh,mm)); };
+      return (
+        <input inputMode="numeric" pattern="[0-9:]*" placeholder="예: 06:30" value={value||''} onChange={onInput} onBlur={onBlur} className="px-3 py-2 h-10 text-sm border rounded-xl bg-white" />
+      );
+    }
+
+    // ===================== Logic =====================
+    function calcStreak(habit, logs) {
+      // Use only JS-style comments here (// or /* */)
+      let streak = 0; let d = todayISO();
+      for (let i=0;i<365;i++) {
+        if (!habit.days.includes(isoToWeekIdx(d))) { d = addDays(d,-1); continue; }
+        const count = (logs[d] && logs[d][habit.id]) || 0;
+        if (count >= (habit.target || 1)) { streak += 1; } else { break; }
+        d = addDays(d,-1);
+      }
+      return streak;
+    }
+
+    // ===== Mount App =====
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
